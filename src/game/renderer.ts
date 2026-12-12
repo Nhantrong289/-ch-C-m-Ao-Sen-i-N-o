@@ -1,8 +1,11 @@
 import type {
+  BossEntity,
   Critter,
+  EnemyProjectile,
   FloatingCallout,
   FrogPlayer,
   KoiShadow,
+  LightningArc,
   LilyPad,
   Particle,
   RenderWorldState,
@@ -26,12 +29,19 @@ export function renderPondWorld(
   drawRipples(ctx, world.ripples);
   drawLilyPads(ctx, world.lilyPads, world.time);
 
-  // Draw hazard windup telegraph lanes underneath entities
+  // Draw hazard & boss windup telegraph lanes underneath entities
   for (let i = 0; i < world.critters.length; i++) {
     const c = world.critters[i];
-    if (!c.captured && c.phase === 'windup' && (c.kind === 'wasp' || c.kind === 'crab')) {
+    if (
+      !c.captured &&
+      c.phase === 'windup' &&
+      (c.kind === 'wasp' || c.kind === 'crab' || c.kind === 'mosquito' || c.kind === 'beetle')
+    ) {
       drawHazardTelegraph(ctx, c, world.time);
     }
+  }
+  if (world.boss) {
+    drawBossTelegraph(ctx, world.boss, world.time);
   }
 
   // Subtle aim sightline dots while actively playing
@@ -39,12 +49,20 @@ export function renderPondWorld(
     drawAimGuide(ctx, world.player, world.tongue.maxLength, world.feverActive, world.time);
   }
 
-  // Waterborne critters (crabs, lotus dew)
+  // Waterborne critters (crabs, beetles, ladybugs, lotus dew)
   for (let i = 0; i < world.critters.length; i++) {
     const c = world.critters[i];
-    if (!c.captured && (c.kind === 'crab' || c.kind === 'dew')) {
+    if (
+      !c.captured &&
+      (c.kind === 'crab' || c.kind === 'beetle' || c.kind === 'ladybug' || c.kind === 'dew')
+    ) {
       drawCritter(ctx, c, world.time, world.feverActive);
     }
+  }
+
+  // Waterborne Boss (King Crab) underneath tongue/airborne
+  if (world.boss && world.boss.kind === 'king_crab') {
+    drawBoss(ctx, world.boss, world.time);
   }
 
   // Tongue underneath frog head snout
@@ -66,11 +84,24 @@ export function renderPondWorld(
   // Airborne critters
   for (let i = 0; i < world.critters.length; i++) {
     const c = world.critters[i];
-    if (!c.captured && c.kind !== 'crab' && c.kind !== 'dew') {
+    if (
+      !c.captured &&
+      c.kind !== 'crab' &&
+      c.kind !== 'beetle' &&
+      c.kind !== 'ladybug' &&
+      c.kind !== 'dew'
+    ) {
       drawCritter(ctx, c, world.time, world.feverActive);
     }
   }
 
+  // Airborne Boss (Queen Wasp)
+  if (world.boss && world.boss.kind === 'queen_wasp') {
+    drawBoss(ctx, world.boss, world.time);
+  }
+
+  drawProjectiles(ctx, world.projectiles, world.time);
+  drawLightningArcs(ctx, world.lightningArcs);
   drawParticles(ctx, world.particles);
 
   // Custom crisp crosshair dot for desktop mouse during active play
@@ -379,31 +410,33 @@ function drawHazardTelegraph(
   time: number
 ): void {
   const pulse = 0.55 + 0.45 * Math.sin(time * 28);
-  const length = c.kind === 'crab' ? 270 : 220;
+  const isVenom = c.kind === 'mosquito';
+  const length = isVenom ? 290 : c.kind === 'crab' || c.kind === 'beetle' ? 270 : 220;
   ctx.save();
 
-  // Pulsing warning ring around hazard
-  ctx.strokeStyle = `rgba(254, 202, 202, ${(0.55 + pulse * 0.4).toFixed(2)})`;
+  ctx.strokeStyle = isVenom
+    ? `rgba(216, 180, 254, ${(0.55 + pulse * 0.4).toFixed(2)})`
+    : `rgba(254, 202, 202, ${(0.55 + pulse * 0.4).toFixed(2)})`;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.arc(c.x, c.y, c.radius + 8 + pulse * 7, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Dashed crimson charge path
-  ctx.strokeStyle = `rgba(239, 68, 68, ${(0.42 + pulse * 0.36).toFixed(2)})`;
-  ctx.lineWidth = c.kind === 'crab' ? 5 : 4;
+  ctx.strokeStyle = isVenom
+    ? `rgba(168, 85, 247, ${(0.48 + pulse * 0.36).toFixed(2)})`
+    : `rgba(239, 68, 68, ${(0.42 + pulse * 0.36).toFixed(2)})`;
+  ctx.lineWidth = c.kind === 'crab' || c.kind === 'beetle' ? 5 : 3.5;
   ctx.lineCap = 'round';
-  ctx.setLineDash([12, 10]);
-  ctx.lineDashOffset = -time * 90;
+  ctx.setLineDash(isVenom ? [8, 8] : [12, 10]);
+  ctx.lineDashOffset = -time * 95;
   ctx.beginPath();
   ctx.moveTo(c.x, c.y);
   ctx.lineTo(c.x + c.chargeDirX * length, c.y + c.chargeDirY * length);
   ctx.stroke();
 
-  // Small chevron exclamation above enemy
   ctx.setLineDash([]);
-  ctx.fillStyle = '#FEE2E2';
-  ctx.strokeStyle = '#991B1B';
+  ctx.fillStyle = isVenom ? '#F3E8FF' : '#FEE2E2';
+  ctx.strokeStyle = isVenom ? '#581C87' : '#991B1B';
   ctx.lineWidth = 3;
   ctx.font = '800 18px "Bricolage Grotesque", sans-serif';
   ctx.textAlign = 'center';
@@ -420,55 +453,59 @@ function drawTongue(
   tongue: TongueState,
   feverActive: boolean
 ): void {
-  const startX = player.x + Math.cos(tongue.angle) * (player.radius * 0.65);
-  const startY = player.y + Math.sin(tongue.angle) * (player.radius * 0.65);
-
   const strokeColor = feverActive ? '#92400E' : '#881337';
   const fillColor = feverActive ? '#FBBF24' : '#FB7185';
   const highlightColor = feverActive ? '#FEF3C7' : '#FECDD3';
-  const width = Math.max(8, tongue.tipRadius * 0.64);
+  const width = Math.max(8, tongue.tipRadius * 0.62);
+  const bulbR = Math.max(8.5, tongue.tipRadius * 0.54);
+
+  const rays =
+    tongue.rays && tongue.rays.length > 0
+      ? tongue.rays
+      : [{ angleOffset: 0, angle: tongue.angle, length: tongue.length, tipX: tongue.tipX, tipY: tongue.tipY }];
 
   ctx.save();
   ctx.lineCap = 'round';
 
-  // Outline stroke
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = width + 5;
-  ctx.beginPath();
-  ctx.moveTo(startX, startY);
-  ctx.lineTo(tongue.tipX, tongue.tipY);
-  ctx.stroke();
+  for (let i = 0; i < rays.length; i++) {
+    const ray = rays[i];
+    const startX = player.x + Math.cos(ray.angle) * (player.radius * 0.65);
+    const startY = player.y + Math.sin(ray.angle) * (player.radius * 0.65);
 
-  // Inner elastic tongue ribbon
-  ctx.strokeStyle = fillColor;
-  ctx.lineWidth = width;
-  ctx.beginPath();
-  ctx.moveTo(startX, startY);
-  ctx.lineTo(tongue.tipX, tongue.tipY);
-  ctx.stroke();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = width + 5;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(ray.tipX, ray.tipY);
+    ctx.stroke();
 
-  // Specular glossy center line
-  ctx.strokeStyle = highlightColor;
-  ctx.lineWidth = Math.max(2, width * 0.24);
-  ctx.beginPath();
-  ctx.moveTo(startX, startY);
-  ctx.lineTo(tongue.tipX, tongue.tipY);
-  ctx.stroke();
+    ctx.strokeStyle = fillColor;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(ray.tipX, ray.tipY);
+    ctx.stroke();
 
-  // Sticky round tip bulb
-  const bulbR = Math.max(8.5, tongue.tipRadius * 0.56);
-  ctx.fillStyle = fillColor;
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(tongue.tipX, tongue.tipY, bulbR, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+    ctx.strokeStyle = highlightColor;
+    ctx.lineWidth = Math.max(2, width * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(ray.tipX, ray.tipY);
+    ctx.stroke();
 
-  ctx.fillStyle = highlightColor;
-  ctx.beginPath();
-  ctx.arc(tongue.tipX - bulbR * 0.25, tongue.tipY - bulbR * 0.25, bulbR * 0.28, 0, Math.PI * 2);
-  ctx.fill();
+    ctx.fillStyle = fillColor;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(ray.tipX, ray.tipY, bulbR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = highlightColor;
+    ctx.beginPath();
+    ctx.arc(ray.tipX - bulbR * 0.25, ray.tipY - bulbR * 0.25, bulbR * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -699,6 +736,40 @@ function drawFrog(
   }
 
   ctx.restore();
+
+  // Orbiting Lotus Leaf Shield (Lá Sen Hộ Thể)
+  if (p.shieldActive) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    const orbitR = p.radius + 14;
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    ctx.arc(0, 0, orbitR, time * 1.4, time * 1.4 + Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (let s = 0; s < 2; s++) {
+      const a = time * 2.2 + s * Math.PI;
+      const lx = Math.cos(a) * orbitR;
+      const ly = Math.sin(a) * orbitR;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(a + Math.PI * 0.5);
+      ctx.fillStyle = '#34D399';
+      ctx.strokeStyle = '#064E3B';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, 8.5, 0.35, Math.PI * 2 - 0.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
 }
 
 function drawCritter(
@@ -1018,11 +1089,213 @@ function drawCritter(
       ctx.arc(11.3, s * 5.8, 1.8, 0, Math.PI * 2);
       ctx.fill();
     }
+  } else if (c.kind === 'ladybug') {
+    // Bọ Rùa May Mắn (Lucky Ladybug)
+    ctx.fillStyle = 'rgba(4, 22, 14, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 12, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Shell dome
+    ctx.fillStyle = '#EF4444';
+    ctx.strokeStyle = '#450A0A';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(-1, 0, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Center wing seam & black spots
+    ctx.strokeStyle = '#1E293B';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0);
+    ctx.lineTo(5, 0);
+    ctx.stroke();
+
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.arc(-5, -4.5, 2.2, 0, Math.PI * 2);
+    ctx.arc(-5, 4.5, 2.2, 0, Math.PI * 2);
+    ctx.arc(1, -5, 1.8, 0, Math.PI * 2);
+    ctx.arc(1, 5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Black head & cute white spots
+    ctx.fillStyle = '#0F172A';
+    ctx.beginPath();
+    ctx.arc(8, 0, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(9.8, -2.2, 1.5, 0, Math.PI * 2);
+    ctx.arc(9.8, 2.2, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (c.kind === 'butterfly') {
+    // Bướm Sen Tím (Lotus Butterfly)
+    const flap = Math.max(0.28, Math.abs(Math.cos(c.wingPhase * 0.42)));
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+    glow.addColorStop(0, 'rgba(232, 121, 249, 0.5)');
+    glow.addColorStop(1, 'rgba(232, 121, 249, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.scale(1, flap);
+      ctx.fillStyle = '#E879F9';
+      ctx.strokeStyle = '#701A75';
+      ctx.lineWidth = 1.8;
+      // Forewing
+      ctx.beginPath();
+      ctx.ellipse(2, s * 11, 8.5, 9.5, s * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Hindwing
+      ctx.fillStyle = '#F9A8D4';
+      ctx.beginPath();
+      ctx.ellipse(-6, s * 8, 6, 7, s * -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Golden wing eye dot
+      ctx.fillStyle = '#FEF08A';
+      ctx.beginPath();
+      ctx.arc(2.5, s * 11, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Slender body & antennae
+    ctx.fillStyle = '#4A044E';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 9.5, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4A044E';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(8, -1);
+    ctx.quadraticCurveTo(13, -5, 15, -4);
+    ctx.moveTo(8, 1);
+    ctx.quadraticCurveTo(13, 5, 15, 4);
+    ctx.stroke();
+  } else if (c.kind === 'mosquito') {
+    // Muỗi Độc Tím (Swamp Venom Mosquito)
+    const flap = Math.sin(c.wingPhase * 1.2) * 0.48;
+    ctx.fillStyle = 'rgba(243, 232, 255, 0.78)';
+    ctx.strokeStyle = '#6B21A8';
+    ctx.lineWidth = 1.3;
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.rotate(s * (0.95 + flap));
+      ctx.beginPath();
+      ctx.ellipse(1, s * 10, 10, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Long purple-tipped needle proboscis
+    ctx.strokeStyle = '#3B0764';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(11, 0);
+    ctx.lineTo(22, 0);
+    ctx.stroke();
+
+    // Striped slender abdomen
+    ctx.fillStyle = c.hitFlash > 0 ? '#FFFFFF' : c.phase === 'stunned' ? '#E9D5FF' : '#9333EA';
+    ctx.strokeStyle = '#3B0764';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(-4, 0, 11, 5.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Thorax & glowing venomous eyes
+    ctx.fillStyle = '#581C87';
+    ctx.beginPath();
+    ctx.arc(7, 0, 5.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#F0ABFC';
+    ctx.beginPath();
+    ctx.arc(9.5, -2.5, 2.1, 0, Math.PI * 2);
+    ctx.arc(9.5, 2.5, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (c.kind === 'beetle') {
+    // Bọ Sừng Gai (Armored Horned Water Beetle)
+    const stunned = c.phase === 'stunned';
+    const legWiggle = Math.sin(time * 12 + c.bobSeed) * 0.25;
+
+    ctx.strokeStyle = '#052E16';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    for (const s of [-1, 1]) {
+      for (let l = -1; l <= 1; l++) {
+        ctx.beginPath();
+        ctx.moveTo(l * 6, s * 11);
+        ctx.lineTo(l * 8 + Math.sin(legWiggle + l) * 3, s * 19);
+        ctx.stroke();
+      }
+    }
+
+    // Twin front horn shield (must stun via dash or lightning!)
+    if (!stunned) {
+      ctx.fillStyle = '#F59E0B';
+      ctx.strokeStyle = '#451A03';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(12, -5);
+      ctx.lineTo(24, -7);
+      ctx.lineTo(18, 0);
+      ctx.lineTo(24, 7);
+      ctx.lineTo(12, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Thick armored carapace (flips to soft golden-tan belly when stunned!)
+    ctx.fillStyle = c.hitFlash > 0 ? '#FFFFFF' : stunned ? '#FDE68A' : '#065F46';
+    ctx.strokeStyle = '#022C22';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.ellipse(-1, 0, 16, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (!stunned) {
+      ctx.strokeStyle = '#34D399';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-14, 0);
+      ctx.lineTo(8, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(9, -5.2, 2.8, 0, Math.PI * 2);
+      ctx.arc(9, 5.2, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Soft belly ridges
+      ctx.strokeStyle = '#B45309';
+      ctx.lineWidth = 1.6;
+      for (let r = -8; r <= 6; r += 4.5) {
+        ctx.beginPath();
+        ctx.moveTo(r, -7);
+        ctx.lineTo(r, 7);
+        ctx.stroke();
+      }
+    }
   }
 
   ctx.restore();
 
-  // Orbiting dizzy stars when stunned (readable cue that wasp/crab is safe & edible!)
+  // Orbiting dizzy stars when stunned (readable cue that hazard is safe & edible!)
   if (c.phase === 'stunned' && !c.captured) {
     for (let s = 0; s < 3; s++) {
       const a = time * 6.5 + (s / 3) * Math.PI * 2;
@@ -1032,6 +1305,313 @@ function drawCritter(
     }
   }
 
+  ctx.restore();
+}
+
+function drawBossTelegraph(
+  ctx: CanvasRenderingContext2D,
+  b: BossEntity,
+  time: number
+): void {
+  const pulse = 0.55 + 0.45 * Math.sin(time * 26);
+  ctx.save();
+
+  if (b.phase === 'windup_charge') {
+    const length = 360;
+    ctx.strokeStyle = `rgba(254, 202, 202, ${(0.55 + pulse * 0.4).toFixed(2)})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.radius + 12 + pulse * 8, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(239, 68, 68, ${(0.45 + pulse * 0.4).toFixed(2)})`;
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([16, 12]);
+    ctx.lineDashOffset = -time * 120;
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x + b.chargeDirX * length, b.y + b.chargeDirY * length);
+    ctx.stroke();
+  } else if (b.phase === 'windup_barrage') {
+    ctx.strokeStyle = `rgba(250, 204, 21, ${(0.55 + pulse * 0.4).toFixed(2)})`;
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 8]);
+    ctx.lineDashOffset = time * 75;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.radius + 18 + pulse * 10, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawBoss(
+  ctx: CanvasRenderingContext2D,
+  b: BossEntity,
+  time: number
+): void {
+  ctx.save();
+  const jitterX = b.phase === 'windup_charge' || b.phase === 'windup_barrage' ? (Math.random() - 0.5) * 6 : 0;
+  const jitterY = b.phase === 'windup_charge' || b.phase === 'windup_barrage' ? (Math.random() - 0.5) * 6 : 0;
+
+  ctx.translate(b.x + jitterX, b.y + jitterY);
+  ctx.globalAlpha = b.spawnAlpha;
+  ctx.scale(b.scaleX, b.scaleY);
+
+  // Boss shadow
+  ctx.fillStyle = 'rgba(3, 18, 10, 0.42)';
+  ctx.beginPath();
+  ctx.ellipse(0, 12, b.radius * 1.05, b.radius * 0.85, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.rotate(b.angle + (b.phase === 'stunned' ? Math.sin(time * 14) * 0.25 : 0));
+
+  if (b.kind === 'king_crab') {
+    const legWiggle = Math.sin(time * 11) * 0.25;
+    const clawOpen = b.phase === 'windup_charge' || b.phase === 'windup_barrage' ? 0.55 : 0.2;
+
+    // Heavy armored legs
+    ctx.strokeStyle = '#7F1D1D';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    for (const s of [-1, 1]) {
+      for (let l = -1; l <= 1; l++) {
+        const a = l * 0.35 + legWiggle * (l % 2 === 0 ? 1 : -1);
+        ctx.beginPath();
+        ctx.moveTo(l * 14, s * 24);
+        ctx.lineTo(l * 20 + Math.sin(a) * 8, s * 48);
+        ctx.stroke();
+      }
+    }
+
+    // Massive snapping pincers
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.translate(26, s * 28);
+      ctx.rotate(s * (0.28 + clawOpen));
+      ctx.fillStyle = b.hitFlash > 0 ? '#FFFFFF' : '#DC2626';
+      ctx.strokeStyle = '#450A0A';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(14, 0, 17, 0.45, Math.PI * 2 - 0.45);
+      ctx.lineTo(14, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Huge crimson spiked shell
+    const shellGrad = ctx.createRadialGradient(-4, -6, 6, 0, 0, b.radius);
+    shellGrad.addColorStop(0, '#F87171');
+    shellGrad.addColorStop(0.65, '#DC2626');
+    shellGrad.addColorStop(1, '#7F1D1D');
+    ctx.fillStyle = b.hitFlash > 0 ? '#FFFFFF' : shellGrad;
+    ctx.strokeStyle = '#450A0A';
+    ctx.lineWidth = 3.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 34, 41, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Golden Crown emblem on back
+    ctx.fillStyle = '#FACC15';
+    ctx.strokeStyle = '#713F12';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-12, -13);
+    ctx.lineTo(2, -17);
+    ctx.lineTo(-4, -5);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(-4, 5);
+    ctx.lineTo(2, 17);
+    ctx.lineTo(-12, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Angry boss stalk eyes
+    for (const s of [-1, 1]) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#450A0A';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(24, s * 13, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.arc(26.5, s * 13, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Nữ Hoàng Vò Vẽ (Queen Wasp Boss)
+    const flap = Math.sin(b.wingPhase) * 0.42;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.2;
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.rotate(s * (0.88 + flap));
+      ctx.beginPath();
+      ctx.ellipse(2, s * 26, 26, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Royal Lance Stinger
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.moveTo(-34, -8);
+    ctx.lineTo(-52, 0);
+    ctx.lineTo(-34, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Giant striped abdomen + thorax
+    ctx.fillStyle = b.hitFlash > 0 ? '#FFFFFF' : b.phase === 'stunned' ? '#FDE68A' : '#FACC15';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.ellipse(-4, 0, 35, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(-26, -28, 8.5, 56);
+    ctx.fillRect(-10, -28, 8.5, 56);
+    ctx.fillRect(6, -28, 7.5, 56);
+    ctx.restore();
+
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.ellipse(-4, 0, 35, 24, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Royal Crown crest
+    ctx.fillStyle = '#F59E0B';
+    ctx.strokeStyle = '#78350F';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(4, 0, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing fierce eyes
+    ctx.fillStyle = b.phase === 'charge' ? '#EF4444' : '#FEF2F2';
+    ctx.beginPath();
+    ctx.arc(21, -10, 7, 0, Math.PI * 2);
+    ctx.arc(21, 10, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.arc(23.5, -10, 3.2, 0, Math.PI * 2);
+    ctx.arc(23.5, 10, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+
+  if (b.phase === 'stunned') {
+    for (let s = 0; s < 4; s++) {
+      const a = time * 6.5 + (s / 4) * Math.PI * 2;
+      const sx = Math.cos(a) * (b.radius * 0.9);
+      const sy = -b.radius - 10 + Math.sin(a) * 6;
+      drawStar(ctx, sx, sy, 6.5, '#FEF08A', '#854D0E');
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawProjectiles(
+  ctx: CanvasRenderingContext2D,
+  projectiles: EnemyProjectile[],
+  time: number
+): void {
+  ctx.save();
+  for (let i = 0; i < projectiles.length; i++) {
+    const pr = projectiles[i];
+    if (!pr.active) continue;
+    ctx.save();
+    ctx.translate(pr.x, pr.y);
+    ctx.rotate(pr.angle);
+
+    if (pr.kind === 'stinger') {
+      ctx.fillStyle = '#FACC15';
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-7, -4.5);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-7, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      const pulse = 1 + Math.sin(time * 16 + i) * 0.1;
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = pr.color;
+      ctx.strokeStyle = pr.stroke;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, pr.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.globalAlpha = 0.72;
+      ctx.beginPath();
+      ctx.arc(-pr.radius * 0.3, -pr.radius * 0.3, pr.radius * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawLightningArcs(
+  ctx: CanvasRenderingContext2D,
+  arcs: LightningArc[]
+): void {
+  ctx.save();
+  for (let i = 0; i < arcs.length; i++) {
+    const arc = arcs[i];
+    if (!arc.active) continue;
+    const t = Math.max(0, arc.life / arc.maxLife);
+    ctx.globalAlpha = t;
+
+    const dx = arc.x2 - arc.x1;
+    const dy = arc.y2 - arc.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 6 * t;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(arc.x1, arc.y1);
+    const segs = 4;
+    for (let s = 1; s < segs; s++) {
+      const frac = s / segs;
+      const offset = (Math.random() - 0.5) * 22;
+      ctx.lineTo(arc.x1 + dx * frac + nx * offset, arc.y1 + dy * frac + ny * offset);
+    }
+    ctx.lineTo(arc.x2, arc.y2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#FEF9C3';
+    ctx.lineWidth = 2.4 * t;
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

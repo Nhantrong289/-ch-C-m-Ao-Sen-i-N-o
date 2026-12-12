@@ -200,4 +200,33 @@ export class PondAudio {
     this.playTone(349.23, 293.66, 0.22, 'triangle', 0.12, 0.17);
     this.playTone(261.63, 185, 0.36, 'sine', 0.13, 0.36);
   }
+
+  public playZap(): void {
+    this.playTone(1120, 420, 0.09, 'sawtooth', 0.065);
+    this.playTone(1480, 780, 0.08, 'triangle', 0.075, 0.025);
+  }
+
+  public playShieldBlock(): void {
+    this.playTone(460, 880, 0.14, 'sine', 0.13);
+    this.playTone(920, 640, 0.16, 'triangle', 0.09, 0.04);
+  }
+
+  public playBossRoar(): void {
+    this.playTone(135, 78, 0.38, 'sawtooth', 0.11);
+    this.playTone(190, 112, 0.34, 'triangle', 0.11, 0.08);
+    this.playTone(260, 165, 0.3, 'sawtooth', 0.07, 0.18);
+  }
+
+  public playBossHit(): void {
+    this.playTone(240, 110, 0.12, 'triangle', 0.15);
+    this.playTone(587.33, 783.99, 0.14, 'sine', 0.1, 0.03);
+  }
+
+  public playBossDefeat(): void {
+    const chord = [587.33, 698.46, 880.0, 1046.5, 1174.66, 1396.91];
+    chord.forEach((hz, i) => {
+      this.playTone(hz, hz * 1.015, 0.36, 'triangle', 0.13, i * 0.075);
+    });
+  }
 }
+

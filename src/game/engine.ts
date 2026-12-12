@@ -1,20 +1,24 @@
 import { PondAudio } from './audio';
 import { renderPondWorld } from './renderer';
 import type {
+  BossEntity,
+  BossKind,
   Critter,
   CritterKind,
+  EnemyProjectile,
   FloatingCallout,
   FrogPlayer,
+  GameOverStats,
   GameState,
   HudSnapshot,
   KoiShadow,
+  LightningArc,
   LilyPad,
   Particle,
   PlayerUpgrades,
   RenderWorldState,
   Ripple,
   RoundSummaryStats,
-  GameOverStats,
   TongueState,
   UpgradeId,
 } from './types';
@@ -29,9 +33,11 @@ const BEST_SCORE_KEY = 'ech_com_best_score_v1';
 const BEST_WAVE_KEY = 'ech_com_best_wave_v1';
 
 const RIPPLE_POOL_SIZE = 44;
-const PARTICLE_POOL_SIZE = 140;
-const CALLOUT_POOL_SIZE = 28;
-const COMBO_WINDOW = 3.1;
+const PARTICLE_POOL_SIZE = 160;
+const CALLOUT_POOL_SIZE = 32;
+const PROJECTILE_POOL_SIZE = 48;
+const LIGHTNING_POOL_SIZE = 16;
+const COMBO_WINDOW = 3.2;
 const FEVER_DURATION = 6.2;
 
 function clamp(v: number, min: number, max: number): number {
@@ -43,7 +49,7 @@ function dist(ax: number, ay: number, bx: number, by: number): number {
 }
 
 function lerpAngle(current: number, target: number, factor: number): number {
-  let diff = ((target - current + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  const diff = ((target - current + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
   return current + diff * Math.min(1, factor);
 }
 
@@ -73,7 +79,7 @@ export class PondGameEngine {
 
   private waveBannerText = '';
   private waveBannerTimer = 0;
-  private waveBannerDuration = 1.65;
+  private waveBannerDuration = 1.75;
 
   private state: GameState = 'TITLE_MENU';
   private score = 0;
@@ -85,6 +91,7 @@ export class PondGameEngine {
   private waveCatches = 0;
   private totalCatches = 0;
   private waspsStunned = 0;
+  private bossesDefeated = 0;
   private hp = 3;
   private maxHp = 3;
   private combo = 0;
@@ -119,6 +126,9 @@ export class PondGameEngine {
   private lilyPads: LilyPad[] = [];
   private koi: KoiShadow[] = [];
   private critters: Critter[] = [];
+  private boss: BossEntity | null = null;
+  private projectiles: EnemyProjectile[] = [];
+  private lightningArcs: LightningArc[] = [];
   private ripples: Ripple[] = [];
   private particles: Particle[] = [];
   private callouts: FloatingCallout[] = [];
@@ -154,7 +164,7 @@ export class PondGameEngine {
       if (Number.isFinite(savedScore) && savedScore > 0) this.bestScore = savedScore;
       if (Number.isFinite(savedWave) && savedWave > 1) this.bestWave = savedWave;
     } catch {
-      // Ignore storage access errors
+      // Ignore storage errors
     }
   }
 
@@ -235,6 +245,33 @@ export class PondGameEngine {
         scale: 1,
       });
     }
+    for (let i = 0; i < PROJECTILE_POOL_SIZE; i++) {
+      this.projectiles.push({
+        active: false,
+        kind: 'venom',
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        radius: 7,
+        angle: 0,
+        life: 0,
+        maxLife: 3,
+        color: '#C084FC',
+        stroke: '#4C1D95',
+      });
+    }
+    for (let i = 0; i < LIGHTNING_POOL_SIZE; i++) {
+      this.lightningArcs.push({
+        active: false,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+        life: 0,
+        maxLife: 0.2,
+      });
+    }
   }
 
   private createPlayer(x: number, y: number): FrogPlayer {
@@ -261,6 +298,9 @@ export class PondGameEngine {
       dashDirY: 0,
       hatTilt: -0.14,
       hatBob: 0,
+      shieldActive: false,
+      shieldCooldown: 0,
+      shieldMaxCooldown: 14,
     };
   }
 
@@ -274,8 +314,10 @@ export class PondGameEngine {
       tipX: 0,
       tipY: 0,
       tipRadius: 20,
+      rays: [],
       caughtIds: [],
       cooldown: 0,
+      bossHitThisSnap: false,
     };
   }
 
@@ -295,6 +337,10 @@ export class PondGameEngine {
 
   private getDashCooldown(): number {
     return Math.max(0.55, 1.55 * Math.pow(0.78, this.upgrades.SPRING_DASH));
+  }
+
+  private getShieldCooldown(): number {
+    return Math.max(6, 14 - (this.upgrades.LOTUS_SHIELD - 1) * 3.5);
   }
 
   private populatePondDecor(): void {
@@ -368,8 +414,10 @@ export class PondGameEngine {
 
   private seedAmbientCritters(): void {
     this.critters = [];
-    for (let i = 0; i < 4; i++) this.spawnCritter('fly', true);
-    for (let i = 0; i < 3; i++) this.spawnCritter('firefly', true);
+    for (let i = 0; i < 3; i++) this.spawnCritter('fly', true);
+    for (let i = 0; i < 2; i++) this.spawnCritter('firefly', true);
+    this.spawnCritter('ladybug', true);
+    this.spawnCritter('butterfly', true);
     this.spawnCritter('dragonfly', true);
   }
 
@@ -384,6 +432,7 @@ export class PondGameEngine {
     this.waveCatches = 0;
     this.totalCatches = 0;
     this.waspsStunned = 0;
+    this.bossesDefeated = 0;
     this.hp = 3;
     this.maxHp = 3;
     this.combo = 0;
@@ -395,6 +444,7 @@ export class PondGameEngine {
     this.upgrades = createInitialUpgrades();
     this.roundSummary = null;
     this.gameOver = null;
+    this.boss = null;
     this.hurtVignette = 0;
     this.hitstopTimer = 0;
     this.shakeTrauma = 0;
@@ -412,9 +462,9 @@ export class PondGameEngine {
     this.clearTransientPools();
     this.spawnRipple(this.player.x, this.player.y, 72, '#A7F3D0', 3);
 
-    // Populate lively starting pond critters
     for (let i = 0; i < 4; i++) this.spawnCritter('fly', true);
     for (let i = 0; i < 2; i++) this.spawnCritter('firefly', true);
+    this.spawnCritter('ladybug', true);
 
     this.spawnTimer = 0.7;
     this.hazardSpawnTimer = 5.5;
@@ -439,6 +489,15 @@ export class PondGameEngine {
     }
   }
 
+  public pauseSilently(): void {
+    if (this.state === 'PLAYING') {
+      this.state = 'PAUSED';
+      this.heldKeys.clear();
+      this.touchMoveId = null;
+      this.emitHud();
+    }
+  }
+
   public returnToTitle(): void {
     this.audio.unlock();
     this.audio.playUiClick();
@@ -447,6 +506,7 @@ export class PondGameEngine {
     this.touchMoveId = null;
     this.roundSummary = null;
     this.gameOver = null;
+    this.boss = null;
     this.feverActive = false;
     this.fever = 0;
     this.hurtVignette = 0;
@@ -473,33 +533,93 @@ export class PondGameEngine {
       }
     }
 
+    if (id === 'LOTUS_SHIELD') {
+      this.player.shieldMaxCooldown = this.getShieldCooldown();
+      this.player.shieldActive = true;
+      this.player.shieldCooldown = 0;
+    }
+
     this.player.dashMaxCooldown = this.getDashCooldown();
     this.tongue.maxLength = this.getMaxTongueLength();
 
     this.wave += 1;
     this.waveProgress = 0;
-    this.waveGoal = 11 + (this.wave - 1) * 4;
     this.waveCatches = 0;
     this.roundSummary = null;
     this.state = 'PLAYING';
-    this.player.invulnTimer = 1.1;
+    this.player.invulnTimer = 1.25;
     this.tongue.active = false;
     this.tongue.cooldown = 0.08;
     this.tongueBufferTimer = 0;
     this.dashBufferTimer = 0;
     this.heldKeys.clear();
 
-    // Clear enraged hazards smoothly so the next wave opens cleanly
-    this.critters = this.critters.filter((c) => c.kind !== 'wasp' && c.kind !== 'crab');
-    while (this.critters.length < 5) {
-      this.spawnCritter(Math.random() < 0.3 ? 'firefly' : 'fly', true);
+    // Clear old hazards and projectiles for a clean wave start
+    for (const pr of this.projectiles) pr.active = false;
+    this.critters = this.critters.filter(
+      (c) => c.kind !== 'wasp' && c.kind !== 'crab' && c.kind !== 'mosquito' && c.kind !== 'beetle'
+    );
+
+    const isBossWave = this.wave % 3 === 0;
+    if (isBossWave) {
+      this.spawnWaveBoss();
+      this.waveGoal = this.boss ? this.boss.maxHp : 8;
+      this.waveProgress = 0;
+      while (this.critters.length < 4) {
+        this.spawnCritter(Math.random() < 0.4 ? 'firefly' : 'fly', true);
+      }
+      this.showWaveBanner(`Màn ${this.wave} · Đụng Độ Boss!`);
+    } else {
+      this.boss = null;
+      this.waveGoal = 11 + (this.wave - 1) * 4;
+      while (this.critters.length < 5) {
+        this.spawnCritter(Math.random() < 0.32 ? 'firefly' : 'fly', true);
+      }
+      this.showWaveBanner(`Màn ${this.wave}`);
     }
 
     this.spawnTimer = 0.55;
     this.hazardSpawnTimer = Math.max(2.2, 4.2 - this.wave * 0.22);
-    this.showWaveBanner(`Màn ${this.wave}`);
     this.spawnBurst(this.player.x, this.player.y, '#FDE047', 16, 'star', 210);
     this.emitHud();
+  }
+
+  private spawnWaveBoss(): void {
+    const cycle = Math.floor(this.wave / 3);
+    const kind: BossKind = cycle % 2 === 1 ? 'king_crab' : 'queen_wasp';
+    const maxHp = (kind === 'king_crab' ? 6 : 8) + cycle * 2;
+    const x = this.width * 0.5;
+    const y = -70;
+
+    this.boss = {
+      kind,
+      name: kind === 'king_crab' ? 'Đại Tướng Càng Đỏ' : 'Nữ Hoàng Vò Vẽ',
+      subtitle: kind === 'king_crab' ? 'Cua Chúa Thiết Giáp' : 'Ong Chúa Ao Sen',
+      x,
+      y,
+      vx: 0,
+      vy: 140,
+      radius: kind === 'king_crab' ? 42 : 39,
+      angle: Math.PI * 0.5,
+      hp: maxHp,
+      maxHp,
+      phase: 'enter',
+      phaseTimer: 1.05,
+      attackIndex: 0,
+      chargeDirX: 0,
+      chargeDirY: 1,
+      chargesRemaining: 0,
+      summonTimer: 4.5,
+      wingPhase: 0,
+      hitFlash: 0,
+      scaleX: 1,
+      scaleY: 1,
+      spawnAlpha: 0,
+      tongueHitCooldown: 0,
+    };
+
+    this.audio.playBossRoar();
+    this.addShake(0.36);
   }
 
   public triggerTouchDash(): void {
@@ -517,6 +637,8 @@ export class PondGameEngine {
     for (const r of this.ripples) r.active = false;
     for (const p of this.particles) p.active = false;
     for (const c of this.callouts) c.active = false;
+    for (const pr of this.projectiles) pr.active = false;
+    for (const arc of this.lightningArcs) arc.active = false;
   }
 
   private showWaveBanner(text: string): void {
@@ -583,6 +705,10 @@ export class PondGameEngine {
       } else {
         this.player.x = clamp(this.player.x * sx, this.arenaPadding, nextW - this.arenaPadding);
         this.player.y = clamp(this.player.y * sy, this.arenaPadding, nextH - this.arenaPadding);
+      }
+      if (this.boss && this.boss.phase !== 'enter') {
+        this.boss.x = clamp(this.boss.x * sx, this.arenaPadding + 30, nextW - this.arenaPadding - 30);
+        this.boss.y = clamp(this.boss.y * sy, this.arenaPadding + 40, nextH - this.arenaPadding - 30);
       }
       this.populatePondDecor();
     }
@@ -744,6 +870,7 @@ export class PondGameEngine {
     this.updateRipples(dt);
     this.updateParticles(dt);
     this.updateCallouts(dt);
+    this.updateLightningArcs(dt);
 
     if (this.hurtVignette > 0) {
       this.hurtVignette = Math.max(0, this.hurtVignette - dt * 2.4);
@@ -769,7 +896,6 @@ export class PondGameEngine {
       return;
     }
 
-    // Combo decay
     if (this.combo > 0) {
       this.comboTimer -= dt;
       if (this.comboTimer <= 0) {
@@ -778,7 +904,6 @@ export class PondGameEngine {
       }
     }
 
-    // Fever countdown
     if (this.feverActive) {
       this.feverRemaining -= dt;
       this.fever = clamp((this.feverRemaining / FEVER_DURATION) * 100, 0, 100);
@@ -805,6 +930,8 @@ export class PondGameEngine {
     this.updateTongue(dt);
     this.updateSpawners(dt);
     this.updateCritters(dt);
+    this.updateBoss(dt);
+    this.updateProjectiles(dt);
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.065) {
@@ -832,7 +959,6 @@ export class PondGameEngine {
   }
 
   private updateAmbientLife(dt: number): void {
-    // Drifting koi shadows
     const margin = 90;
     for (const k of this.koi) {
       k.turnTimer -= dt;
@@ -850,14 +976,12 @@ export class PondGameEngine {
       if (k.y > this.height + margin) k.y = -margin;
     }
 
-    // Relax depressed lily pads & detect frog crossing
     for (const pad of this.lilyPads) {
       const over = dist(this.player.x, this.player.y, pad.x, pad.y) < pad.radius;
       const target = over && this.player.dashTimer <= 0 ? 1 : 0;
       pad.depress += (target - pad.depress) * Math.min(1, dt * 8);
     }
 
-    // Quiet water raindrop rings
     this.ambientRippleAccum -= dt;
     if (this.ambientRippleAccum <= 0) {
       this.ambientRippleAccum = 1.15 + Math.random() * 1.4;
@@ -899,6 +1023,18 @@ export class PondGameEngine {
     if (this.tongueBufferTimer > 0) this.tongueBufferTimer = Math.max(0, this.tongueBufferTimer - dt);
     if (this.dashBufferTimer > 0) this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
 
+    // Shield recharge timer
+    if (this.upgrades.LOTUS_SHIELD > 0 && !p.shieldActive) {
+      p.shieldCooldown -= dt;
+      if (p.shieldCooldown <= 0) {
+        p.shieldCooldown = 0;
+        p.shieldActive = true;
+        this.audio.playHeal();
+        this.spawnRipple(p.x, p.y, 64, '#6EE7B7', 2.4);
+        this.spawnCallout(p.x, p.y - 34, 'LÁ SEN HỒI!', '#A7F3D0', '#064E3B', 16);
+      }
+    }
+
     let inputX = 0;
     let inputY = 0;
     if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) inputX -= 1;
@@ -921,7 +1057,6 @@ export class PondGameEngine {
       }
     }
 
-    // Trigger buffered dash
     if (this.dashBufferTimer > 0 && p.dashCooldown <= 0 && p.dashTimer <= 0) {
       this.dashBufferTimer = 0;
       const hasMove = Math.hypot(inputX, inputY) > 0.15;
@@ -933,7 +1068,7 @@ export class PondGameEngine {
       p.dashTimer = p.dashDuration;
       p.dashMaxCooldown = this.getDashCooldown();
       p.dashCooldown = p.dashMaxCooldown;
-      p.invulnTimer = Math.max(p.invulnTimer, p.dashDuration + 0.1);
+      p.invulnTimer = Math.max(p.invulnTimer, p.dashDuration + 0.12);
       p.scaleX = 1.34;
       p.scaleY = 0.74;
       p.hatBob = 3.2;
@@ -951,6 +1086,9 @@ export class PondGameEngine {
         p.scaleX = 0.84;
         p.scaleY = 1.2;
         this.spawnRipple(p.x, p.y, 48, 'rgba(209, 250, 229, 0.65)', 2.4);
+        if (this.upgrades.SHOCKWAVE_HOP > 0) {
+          this.triggerHopShockwave();
+        }
       }
     } else {
       const moveSpeed = this.getMoveSpeed() * (this.tongue.active ? 0.56 : 1);
@@ -980,7 +1118,6 @@ export class PondGameEngine {
       }
     }
 
-    // Rotate smoothly toward pointer (or movement direction if keyboard-only)
     if (!this.tongue.active) {
       if (this.pointerActive && !this.isTouch) {
         const aimAngle = Math.atan2(this.pointerY - p.y, this.pointerX - p.x);
@@ -990,15 +1127,52 @@ export class PondGameEngine {
       }
     }
 
-    // Trigger buffered tongue snap
     if (this.tongueBufferTimer > 0 && !this.tongue.active && this.tongue.cooldown <= 0) {
       this.tongueBufferTimer = 0;
       this.fireTongue();
     }
   }
 
+  private triggerHopShockwave(): void {
+    const p = this.player;
+    const radius = 115 + this.upgrades.SHOCKWAVE_HOP * 28;
+    this.spawnRipple(p.x, p.y, radius, '#34D399', 4);
+    this.spawnBurst(p.x, p.y, '#6EE7B7', 12, 'circle', 210);
+
+    // Clear enemy projectiles caught in shockwave
+    for (const pr of this.projectiles) {
+      if (pr.active && dist(p.x, p.y, pr.x, pr.y) <= radius) {
+        pr.active = false;
+        this.spawnBurst(pr.x, pr.y, '#A7F3D0', 4, 'circle', 90);
+      }
+    }
+
+    // Push & stun nearby hazards
+    for (const c of this.critters) {
+      if (
+        !c.captured &&
+        (c.kind === 'wasp' || c.kind === 'crab' || c.kind === 'mosquito' || c.kind === 'beetle')
+      ) {
+        const d = dist(p.x, p.y, c.x, c.y);
+        if (d <= radius + c.radius) {
+          const push = Math.atan2(c.y - p.y, c.x - p.x);
+          c.vx = Math.cos(push) * 260;
+          c.vy = Math.sin(push) * 260;
+          if (c.phase !== 'stunned') {
+            this.waspsStunned += 1;
+            this.stunHazard(c, 'SÓNG CHOÁNG!');
+          }
+        }
+      }
+    }
+  }
+
   private fireTongue(): void {
     const p = this.player;
+    const twinLevel = this.upgrades.TWIN_TONGUE;
+    const offsets =
+      twinLevel >= 2 ? [-0.21, 0, 0.21] : twinLevel === 1 ? [-0.14, 0.14] : [0];
+
     this.tongue.active = true;
     this.tongue.phase = 'extend';
     this.tongue.angle = p.angle;
@@ -1006,8 +1180,19 @@ export class PondGameEngine {
     this.tongue.maxLength = this.getMaxTongueLength();
     this.tongue.tipRadius = this.getTongueTipRadius();
     this.tongue.caughtIds = [];
-    this.tongue.tipX = p.x + Math.cos(p.angle) * 12;
-    this.tongue.tipY = p.y + Math.sin(p.angle) * 12;
+    this.tongue.bossHitThisSnap = false;
+    this.tongue.rays = offsets.map((offset) => {
+      const a = p.angle + offset;
+      return {
+        angleOffset: offset,
+        angle: a,
+        length: 12,
+        tipX: p.x + Math.cos(a) * 12,
+        tipY: p.y + Math.sin(a) * 12,
+      };
+    });
+    this.tongue.tipX = this.tongue.rays[0].tipX;
+    this.tongue.tipY = this.tongue.rays[0].tipY;
 
     p.scaleX = 1.24;
     p.scaleY = 0.82;
@@ -1024,8 +1209,8 @@ export class PondGameEngine {
       return;
     }
 
-    const extendSpeed = 1260 * (this.feverActive ? 1.18 : 1);
-    const retractSpeed = 1360;
+    const extendSpeed = 1280 * (this.feverActive ? 1.18 : 1);
+    const retractSpeed = 1380;
 
     if (t.phase === 'extend') {
       t.length += extendSpeed * dt;
@@ -1041,47 +1226,229 @@ export class PondGameEngine {
       }
     }
 
+    for (let r = 0; r < t.rays.length; r++) {
+      const ray = t.rays[r];
+      ray.length = t.length;
+      ray.tipX = p.x + Math.cos(ray.angle) * t.length;
+      ray.tipY = p.y + Math.sin(ray.angle) * t.length;
+    }
     t.tipX = p.x + Math.cos(t.angle) * t.length;
     t.tipY = p.y + Math.sin(t.angle) * t.length;
 
-    // Check collisions near the sticky tip
+    // Check collisions against critters for every tongue ray
     for (let i = 0; i < this.critters.length; i++) {
       const c = this.critters[i];
       if (c.captured) continue;
+
+      let hitRayIndex = -1;
       const hitDist = t.tipRadius + c.radius;
-      if (dist(t.tipX, t.tipY, c.x, c.y) <= hitDist) {
-        if ((c.kind === 'wasp' || c.kind === 'crab') && c.phase !== 'stunned' && !this.feverActive) {
-          // Ouch! Tongue poked an active wasp/crab
+      for (let r = 0; r < t.rays.length; r++) {
+        if (dist(t.rays[r].tipX, t.rays[r].tipY, c.x, c.y) <= hitDist) {
+          hitRayIndex = r;
+          break;
+        }
+      }
+      if (hitRayIndex === -1) continue;
+
+      const isHazard =
+        c.kind === 'wasp' || c.kind === 'crab' || c.kind === 'mosquito' || c.kind === 'beetle';
+
+      if (isHazard && c.phase !== 'stunned' && !this.feverActive) {
+        if (c.kind === 'mosquito') {
+          // Mosquito is agile and frail — direct tongue strike catches it cleanly!
+          this.captureCritter(c, hitRayIndex);
+        } else if (c.kind === 'beetle') {
+          t.phase = 'retract';
+          this.spawnBurst(c.x, c.y, '#FDE68A', 9, 'circle', 150);
+          this.spawnCallout(c.x, c.y - 22, 'GIÁP CỨNG!', '#FDE68A', '#451A03', 17);
+          this.audio.playCrabTelegraph();
+          this.addShake(0.22);
+          break;
+        } else if (c.kind === 'crab') {
           t.phase = 'retract';
           this.spawnBurst(c.x, c.y, '#FCA5A5', 10, 'circle', 160);
-          if (c.kind === 'crab') {
-            this.spawnCallout(c.x, c.y - 22, 'CỨNG QUÁ!', '#FECACA', '#7F1D1D', 17);
-            this.audio.playCrabTelegraph();
-            this.addShake(0.24);
-          } else {
-            this.spawnCallout(c.x, c.y - 22, 'CHÍCH ĐAU!', '#FCA5A5', '#7F1D1D', 18);
-            this.damagePlayer(c.x, c.y);
-          }
+          this.spawnCallout(c.x, c.y - 22, 'CỨNG QUÁ!', '#FECACA', '#7F1D1D', 17);
+          this.audio.playCrabTelegraph();
+          this.addShake(0.24);
           break;
         } else {
-          // Snatched! Keep extending slightly so players can skewer multisnatches
-          c.captured = true;
-          c.captureOffset = t.caughtIds.length * 10;
-          t.caughtIds.push(c.id);
-          this.spawnParticle(c.x, c.y, 0, 0, c.radius + 6, 0.24, '#FEF9C3', 'ring');
-          this.spawnBurst(c.x, c.y, c.kind === 'firefly' ? '#FDE047' : '#ECFDF5', 6, 'circle', 120);
+          // Wasp stings if poked while angry
+          t.phase = 'retract';
+          this.spawnBurst(c.x, c.y, '#FCA5A5', 10, 'circle', 160);
+          this.spawnCallout(c.x, c.y - 22, 'CHÍCH ĐAU!', '#FCA5A5', '#7F1D1D', 18);
+          this.damagePlayer(c.x, c.y);
+          break;
+        }
+      } else {
+        this.captureCritter(c, hitRayIndex);
+      }
+    }
+
+    // Check collision against Boss
+    if (this.boss && !t.bossHitThisSnap && this.boss.phase !== 'enter') {
+      const b = this.boss;
+      for (let r = 0; r < t.rays.length; r++) {
+        const ray = t.rays[r];
+        if (dist(ray.tipX, ray.tipY, b.x, b.y) <= t.tipRadius + b.radius) {
+          t.bossHitThisSnap = true;
+          t.phase = 'retract';
+          this.hitBossWithTongue(ray.tipX, ray.tipY);
+          break;
         }
       }
     }
 
-    // Pull captured critters smoothly along the tongue line
+    // Pull captured critters along their respective tongue ray
     for (let i = 0; i < this.critters.length; i++) {
       const c = this.critters[i];
       if (!c.captured) continue;
+      const ray = t.rays[c.captureRayIndex] || t.rays[0];
       const pullLen = Math.max(12, t.length - c.captureOffset);
-      c.x = p.x + Math.cos(t.angle) * pullLen;
-      c.y = p.y + Math.sin(t.angle) * pullLen;
+      c.x = p.x + Math.cos(ray.angle) * pullLen;
+      c.y = p.y + Math.sin(ray.angle) * pullLen;
     }
+  }
+
+  private captureCritter(c: Critter, rayIndex: number): void {
+    c.captured = true;
+    c.captureRayIndex = rayIndex;
+    c.captureOffset = this.tongue.caughtIds.length * 10;
+    this.tongue.caughtIds.push(c.id);
+    this.spawnParticle(c.x, c.y, 0, 0, c.radius + 6, 0.24, '#FEF9C3', 'ring');
+    this.spawnBurst(
+      c.x,
+      c.y,
+      c.kind === 'firefly' ? '#FDE047' : c.kind === 'butterfly' ? '#F5D0FE' : '#ECFDF5',
+      6,
+      'circle',
+      120
+    );
+
+    if (this.upgrades.LIGHTNING_TIP > 0 && c.kind !== 'dew') {
+      this.triggerChainLightning(c.x, c.y, this.upgrades.LIGHTNING_TIP);
+    }
+  }
+
+  private triggerChainLightning(fromX: number, fromY: number, level: number): void {
+    const maxTargets = level;
+    const range = 175 + level * 35;
+    let jumps = 0;
+
+    // Chain to non-captured critters or hazards
+    for (const other of this.critters) {
+      if (jumps >= maxTargets) break;
+      if (other.captured || other.kind === 'dew') continue;
+      const d = dist(fromX, fromY, other.x, other.y);
+      if (d > 10 && d <= range) {
+        const isHazard =
+          other.kind === 'wasp' ||
+          other.kind === 'crab' ||
+          other.kind === 'mosquito' ||
+          other.kind === 'beetle';
+        if (isHazard && other.phase !== 'stunned') {
+          this.spawnLightningArc(fromX, fromY, other.x, other.y);
+          this.waspsStunned += 1;
+          this.stunHazard(other, 'GIẬT SÉT!');
+          jumps += 1;
+        }
+      }
+    }
+
+    // Also chain onto Boss if within range and off cooldown
+    if (
+      jumps < maxTargets &&
+      this.boss &&
+      this.boss.phase !== 'enter' &&
+      this.boss.tongueHitCooldown <= 0 &&
+      dist(fromX, fromY, this.boss.x, this.boss.y) <= range + this.boss.radius
+    ) {
+      this.spawnLightningArc(fromX, fromY, this.boss.x, this.boss.y);
+      this.boss.tongueHitCooldown = 0.6;
+      this.damageBoss(1, 'SÉT GIẬT -1!');
+      jumps += 1;
+    }
+
+    if (jumps > 0) {
+      this.audio.playZap();
+    }
+  }
+
+  private hitBossWithTongue(hitX: number, hitY: number): void {
+    const b = this.boss;
+    if (!b) return;
+    if (b.tongueHitCooldown > 0) return;
+    b.tongueHitCooldown = 0.25;
+
+    let dmg = 1 + this.upgrades.CRIT_CROWN;
+    if (b.phase === 'stunned' || this.feverActive) {
+      dmg += 1;
+    }
+
+    this.spawnBurst(hitX, hitY, b.phase === 'stunned' ? '#FDE047' : '#FECDD3', 10, 'star', 190);
+    if (this.upgrades.LIGHTNING_TIP > 0) {
+      this.triggerChainLightning(hitX, hitY, this.upgrades.LIGHTNING_TIP);
+    }
+
+    this.damageBoss(dmg, b.phase === 'stunned' ? `CHÍ MẠNG -${dmg}!` : `-${dmg} HP`);
+  }
+
+  private damageBoss(amount: number, calloutText: string): void {
+    const b = this.boss;
+    if (!b) return;
+
+    b.hp = Math.max(0, b.hp - amount);
+    b.hitFlash = 0.2;
+    b.scaleX = 1.14;
+    b.scaleY = 0.88;
+    this.waveProgress = Math.max(0, b.maxHp - b.hp);
+
+    this.combo += 1;
+    this.comboTimer = COMBO_WINDOW;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+
+    if (!this.feverActive) {
+      this.fever = Math.min(100, this.fever + 12 * (1 + this.upgrades.FEVER_BOOST * 0.32));
+    }
+
+    this.score += 180 * amount;
+    this.audio.playBossHit();
+    this.hitstopTimer = 0.045;
+    this.addShake(0.32);
+    this.spawnCallout(b.x, b.y - b.radius - 20, calloutText, '#FEF08A', '#713F12', 21);
+
+    if (b.hp <= 0) {
+      this.defeatBoss();
+      return;
+    }
+    this.emitHud();
+  }
+
+  private defeatBoss(): void {
+    const b = this.boss;
+    if (!b) return;
+
+    this.bossesDefeated += 1;
+    const bossBonus = 1200 + this.wave * 200;
+    this.score += bossBonus;
+    this.audio.playBossDefeat();
+    this.hitstopTimer = 0.08;
+    this.addShake(0.65);
+
+    this.spawnRipple(b.x, b.y, 180, '#FDE047', 5);
+    this.spawnBurst(b.x, b.y, '#FACC15', 28, 'star', 310);
+    this.spawnBurst(b.x, b.y, '#F472B6', 18, 'petal', 260);
+    this.spawnCallout(b.x, b.y - 30, `HẠ BOSS! +${bossBonus}`, '#FEF08A', '#78350F', 28);
+
+    // Clear enemy projectiles & remaining hazards safely
+    for (const pr of this.projectiles) pr.active = false;
+    this.critters = [];
+
+    if (this.hp < this.maxHp) {
+      this.hp += 1;
+    }
+
+    this.boss = null;
+    this.completeWave(true);
   }
 
   private finishTongueRetract(): void {
@@ -1120,21 +1487,44 @@ export class PondGameEngine {
       this.comboTimer = COMBO_WINDOW;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
 
-      const comboMult = 1 + Math.min(2.5, (this.combo - 1) * 0.16);
+      const crownBonus = 1 + this.upgrades.CRIT_CROWN * 0.35;
+      const comboMult = (1 + Math.min(2.5, (this.combo - 1) * 0.16)) * crownBonus;
       const feverMult = this.feverActive ? 1.5 : 1;
       gainedPoints += Math.round(c.points * comboMult * feverMult);
 
       if (c.kind === 'firefly') {
         hasSpecial = true;
-        p.dashCooldown = 0; // Golden firefly immediately refreshes dash!
-      }
-      if (c.kind === 'dragonfly' || c.kind === 'wasp' || c.kind === 'crab') {
+        p.dashCooldown = 0;
+      } else if (c.kind === 'butterfly') {
+        hasSpecial = true;
+        p.dashCooldown = 0;
+        this.comboTimer = COMBO_WINDOW + 1.4;
+        this.spawnBurst(p.x, p.y, '#F0ABFC', 14, 'petal', 200);
+      } else if (c.kind === 'ladybug') {
+        hasSpecial = true;
+      } else if (
+        c.kind === 'dragonfly' ||
+        c.kind === 'wasp' ||
+        c.kind === 'crab' ||
+        c.kind === 'mosquito' ||
+        c.kind === 'beetle'
+      ) {
         hasSpecial = true;
       }
 
       if (!this.feverActive) {
         const baseGain =
-          c.kind === 'firefly' ? 24 : c.kind === 'wasp' || c.kind === 'crab' ? 28 : c.kind === 'dragonfly' ? 19 : 13;
+          c.kind === 'ladybug'
+            ? 30
+            : c.kind === 'butterfly'
+            ? 26
+            : c.kind === 'firefly'
+            ? 24
+            : c.kind === 'wasp' || c.kind === 'crab' || c.kind === 'beetle'
+            ? 28
+            : c.kind === 'dragonfly' || c.kind === 'mosquito'
+            ? 20
+            : 13;
         this.fever = Math.min(
           100,
           this.fever + baseGain * (1 + this.upgrades.FEVER_BOOST * 0.32)
@@ -1142,9 +1532,8 @@ export class PondGameEngine {
       }
     }
 
-    // Multisnatch bonus!
     if (edibleCount >= 2) {
-      const bonus = edibleCount === 2 ? 150 : edibleCount === 3 ? 350 : 600;
+      const bonus = edibleCount === 2 ? 150 : edibleCount === 3 ? 350 : 650;
       gainedPoints += bonus;
       const label =
         edibleCount === 2 ? 'XIÊN ĐÔI!' : edibleCount === 3 ? 'XIÊN BA!' : 'THẦN SẦU!';
@@ -1169,7 +1558,9 @@ export class PondGameEngine {
     if (edibleCount > 0) {
       this.totalCatches += edibleCount;
       this.waveCatches += edibleCount;
-      this.waveProgress = Math.min(this.waveGoal, this.waveProgress + edibleCount);
+      if (!this.boss) {
+        this.waveProgress = Math.min(this.waveGoal, this.waveProgress + edibleCount);
+      }
       p.scaleX = 0.82;
       p.scaleY = 1.24;
       p.cheekPuff = 1;
@@ -1181,7 +1572,6 @@ export class PondGameEngine {
       this.audio.playHeal();
     }
 
-    // Activate Fever mode!
     if (!this.feverActive && this.fever >= 100) {
       this.feverActive = true;
       this.feverRemaining = FEVER_DURATION;
@@ -1193,20 +1583,21 @@ export class PondGameEngine {
       this.spawnCallout(p.x, p.y - 68, 'BÙNG NỔ ẾCH VÀNG!', '#FEF08A', '#78350F', 26);
     }
 
-    // Check wave completion
-    if (this.waveProgress >= this.waveGoal) {
-      this.completeWave();
+    if (!this.boss && this.waveProgress >= this.waveGoal) {
+      this.completeWave(false);
       return;
     }
 
     this.emitHud();
   }
 
-  private completeWave(): void {
-    const waveBonus = 250 + this.wave * 150;
+  private completeWave(wasBossWave: boolean): void {
+    const waveBonus = (wasBossWave ? 600 : 250) + this.wave * 150;
     this.score += waveBonus;
     this.saveRecords();
-    this.audio.playWaveClear();
+    if (!wasBossWave) {
+      this.audio.playWaveClear();
+    }
     this.heldKeys.clear();
     this.touchMoveId = null;
 
@@ -1217,6 +1608,7 @@ export class PondGameEngine {
       score: this.score,
       waveCatches: this.waveCatches,
       maxCombo: this.maxCombo,
+      wasBossWave,
       choices: pickUpgradeChoices(this.upgrades, this.hp, this.maxHp),
     };
     this.state = 'ROUND_SUMMARY';
@@ -1225,52 +1617,60 @@ export class PondGameEngine {
 
   private updateSpawners(dt: number): void {
     const preyCount = this.critters.filter(
-      (c) => c.kind === 'fly' || c.kind === 'firefly' || c.kind === 'dragonfly'
+      (c) =>
+        c.kind === 'fly' ||
+        c.kind === 'firefly' ||
+        c.kind === 'dragonfly' ||
+        c.kind === 'ladybug' ||
+        c.kind === 'butterfly'
     ).length;
-    const maxPrey = Math.min(11, 6 + Math.floor(this.wave * 0.7));
+    const maxPrey = this.boss ? 5 : Math.min(11, 6 + Math.floor(this.wave * 0.7));
 
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && preyCount < maxPrey) {
-      this.spawnTimer = Math.max(0.55, 1.35 - this.wave * 0.07);
+      this.spawnTimer = this.boss ? 1.5 : Math.max(0.55, 1.35 - this.wave * 0.07);
       const roll = Math.random();
       let kind: CritterKind = 'fly';
-      if (this.wave >= 2 && roll < 0.22) {
+      if (this.wave >= 2 && roll < 0.16) {
+        kind = 'butterfly';
+      } else if (this.wave >= 2 && roll < 0.34) {
         kind = 'dragonfly';
-      } else if (roll < (this.wave >= 2 ? 0.48 : 0.34)) {
+      } else if (roll < 0.5) {
+        kind = 'ladybug';
+      } else if (roll < 0.72) {
         kind = 'firefly';
-      } else if (this.wave === 1 && this.waveProgress >= 5 && roll > 0.84) {
-        kind = 'dragonfly';
       }
       this.spawnCritter(kind, false);
     }
 
-    // Ensure pond never feels empty of prey
     if (preyCount < 2) {
       this.spawnCritter('fly', false);
     }
 
-    // Hazards unlock smoothly from Wave 2 onward (gentle single wasp) and crabs from Wave 3+
-    if (this.wave >= 2) {
+    // Hazards unlock gradually on regular waves (waves 2, 4, 5, 7, ...)
+    if (!this.boss && this.wave >= 2) {
       const hazardCount = this.critters.filter(
-        (c) => c.kind === 'wasp' || c.kind === 'crab'
+        (c) => c.kind === 'wasp' || c.kind === 'crab' || c.kind === 'mosquito' || c.kind === 'beetle'
       ).length;
-      const maxHazards = Math.min(5, 1 + Math.floor((this.wave - 1) * 0.75));
+      const maxHazards = Math.min(6, 1 + Math.floor((this.wave - 1) * 0.8));
       this.hazardSpawnTimer -= dt;
       if (this.hazardSpawnTimer <= 0 && hazardCount < maxHazards) {
-        this.hazardSpawnTimer = Math.max(2.6, 5.4 - this.wave * 0.32);
-        const allowCrab = this.wave >= 3;
-        const kind: CritterKind = allowCrab && Math.random() < 0.42 ? 'crab' : 'wasp';
+        this.hazardSpawnTimer = Math.max(2.5, 5.2 - this.wave * 0.3);
+        const options: CritterKind[] = ['wasp'];
+        if (this.wave >= 2) options.push('mosquito');
+        if (this.wave >= 3) options.push('crab');
+        if (this.wave >= 4) options.push('beetle');
+        const kind = options[Math.floor(Math.random() * options.length)];
         this.spawnCritter(kind, false);
       }
     }
 
-    // Healing lotus dew drop occasionally spawns when player is missing health
     if (this.hp < this.maxHp) {
       const hasDew = this.critters.some((c) => c.kind === 'dew');
       if (!hasDew) {
         this.dewSpawnTimer -= dt;
         if (this.dewSpawnTimer <= 0) {
-          this.dewSpawnTimer = 15 + Math.random() * 6;
+          this.dewSpawnTimer = this.boss ? 11 : 15 + Math.random() * 5;
           this.spawnCritter('dew', true);
         }
       }
@@ -1303,7 +1703,8 @@ export class PondGameEngine {
         }
       }
 
-      const safeMin = kind === 'wasp' || kind === 'crab' ? 230 : 120;
+      const safeMin =
+        kind === 'wasp' || kind === 'crab' || kind === 'mosquito' || kind === 'beetle' ? 230 : 120;
       if (dist(x, y, this.player.x, this.player.y) >= safeMin) {
         break;
       }
@@ -1317,8 +1718,12 @@ export class PondGameEngine {
       fly: { r: 12, speed: 88 * waveSpeedScale, pts: 100 },
       firefly: { r: 13, speed: 74 * waveSpeedScale, pts: 220 },
       dragonfly: { r: 14, speed: 240 * waveSpeedScale, pts: 360 },
+      ladybug: { r: 12, speed: 155 * waveSpeedScale, pts: 280 },
+      butterfly: { r: 14, speed: 112 * waveSpeedScale, pts: 420 },
       wasp: { r: 16, speed: 108 * waveSpeedScale, pts: 450 },
       crab: { r: 18, speed: 82 * waveSpeedScale, pts: 500 },
+      mosquito: { r: 14, speed: 98 * waveSpeedScale, pts: 380 },
+      beetle: { r: 18, speed: 92 * waveSpeedScale, pts: 650 },
       dew: { r: 14, speed: 32, pts: 0 },
     };
 
@@ -1339,13 +1744,14 @@ export class PondGameEngine {
       points: cfg.pts,
       captured: false,
       captureOffset: 0,
+      captureRayIndex: 0,
       phase: 'roam',
       phaseTimer:
-        kind === 'dragonfly'
-          ? 0.9 + Math.random() * 0.9
-          : kind === 'wasp'
-          ? 2.1 + Math.random() * 1.2
-          : 2.3 + Math.random() * 1.1,
+        kind === 'dragonfly' || kind === 'ladybug'
+          ? 0.8 + Math.random() * 0.7
+          : kind === 'mosquito'
+          ? 1.9 + Math.random() * 1.1
+          : 2.2 + Math.random() * 1.0,
       chargeDirX: Math.cos(angleToCenter),
       chargeDirY: Math.sin(angleToCenter),
       hitFlash: 0,
@@ -1368,10 +1774,31 @@ export class PondGameEngine {
       c.angle += Math.sin(this.time * 1.9 + c.bobSeed) * 1.65 * dt;
       c.vx = Math.cos(c.angle) * c.baseSpeed;
       c.vy = Math.sin(c.angle) * c.baseSpeed;
+    } else if (c.kind === 'butterfly') {
+      c.angle += Math.sin(this.time * 2.4 + c.bobSeed) * 2.6 * dt;
+      c.vx = Math.cos(c.angle) * c.baseSpeed;
+      c.vy = Math.sin(c.angle) * c.baseSpeed;
+    } else if (c.kind === 'ladybug') {
+      c.phaseTimer -= dt;
+      if (c.phase === 'roam') {
+        c.vx *= Math.pow(0.05, dt);
+        c.vy *= Math.pow(0.05, dt);
+        if (c.phaseTimer <= 0) {
+          c.phase = 'charge';
+          c.phaseTimer = 0.45 + Math.random() * 0.25;
+          c.angle += (Math.random() - 0.5) * 1.6;
+          c.vx = Math.cos(c.angle) * c.baseSpeed;
+          c.vy = Math.sin(c.angle) * c.baseSpeed;
+        }
+      } else {
+        if (c.phaseTimer <= 0) {
+          c.phase = 'roam';
+          c.phaseTimer = 0.55 + Math.random() * 0.45;
+        }
+      }
     } else if (c.kind === 'dragonfly') {
       c.phaseTimer -= dt;
       if (c.phase === 'roam') {
-        // Hover & quiver cleanly so player has a clear aim window
         c.vx *= Math.pow(0.08, dt);
         c.vy *= Math.pow(0.08, dt);
         if (c.phaseTimer <= 0) {
@@ -1384,11 +1811,9 @@ export class PondGameEngine {
           c.vx = Math.cos(c.angle) * c.baseSpeed;
           c.vy = Math.sin(c.angle) * c.baseSpeed;
         }
-      } else {
-        if (c.phaseTimer <= 0) {
-          c.phase = 'roam';
-          c.phaseTimer = 1.05 + Math.random() * 0.65;
-        }
+      } else if (c.phaseTimer <= 0) {
+        c.phase = 'roam';
+        c.phaseTimer = 1.05 + Math.random() * 0.65;
       }
     } else if (c.kind === 'dew') {
       c.life -= dt;
@@ -1397,10 +1822,21 @@ export class PondGameEngine {
       c.vy = Math.sin(this.time * 1.1 + c.bobSeed) * c.baseSpeed;
     }
 
+    // Magnet pull upgrade (Nam Châm Phấn Sen)
+    if (this.state === 'PLAYING' && this.upgrades.MAGNET_DEW > 0) {
+      const pullRadius = 120 + this.upgrades.MAGNET_DEW * 45;
+      const d = dist(this.player.x, this.player.y, c.x, c.y);
+      if (d > 10 && d < pullRadius) {
+        const pullAngle = Math.atan2(this.player.y - c.y, this.player.x - c.x);
+        const pullStrength = c.kind === 'dew' ? 140 : 44 + this.upgrades.MAGNET_DEW * 24;
+        c.x += Math.cos(pullAngle) * pullStrength * dt;
+        c.y += Math.sin(pullAngle) * pullStrength * dt;
+      }
+    }
+
     c.x += c.vx * dt;
     c.y += c.vy * dt;
 
-    // Gentle steer back inside pond boundaries
     if (c.x < pad) {
       c.x = pad;
       c.angle = lerpAngle(c.angle, 0, 0.5);
@@ -1428,10 +1864,16 @@ export class PondGameEngine {
       c.scaleX += (1 - c.scaleX) * Math.min(1, dt * 10);
       c.scaleY += (1 - c.scaleY) * Math.min(1, dt * 10);
 
-      if (c.kind === 'fly' || c.kind === 'firefly' || c.kind === 'dragonfly' || c.kind === 'dew') {
+      if (
+        c.kind === 'fly' ||
+        c.kind === 'firefly' ||
+        c.kind === 'dragonfly' ||
+        c.kind === 'ladybug' ||
+        c.kind === 'butterfly' ||
+        c.kind === 'dew'
+      ) {
         this.updatePassiveCritter(c, dt);
 
-        // Allow direct hop/swim pickup of lotus dew
         if (c.kind === 'dew') {
           if (c.life <= 0) {
             this.critters.splice(i, 1);
@@ -1454,7 +1896,7 @@ export class PondGameEngine {
         continue;
       }
 
-      // Hazards: Ong Vò Vẽ (wasp) & Cua Đỏ (crab)
+      // Hazards: wasp, crab, mosquito, beetle
       c.spawnAlpha = Math.min(1, c.spawnAlpha + dt * 3);
       c.wingPhase += dt * (c.phase === 'windup' || c.phase === 'charge' ? 56 : 36);
       c.phaseTimer -= dt;
@@ -1462,7 +1904,10 @@ export class PondGameEngine {
       const toPlayerAngle = Math.atan2(p.y - c.y, p.x - c.x);
 
       if (c.phase === 'roam') {
-        const orbitOffset = c.kind === 'crab' ? Math.PI * 0.35 : Math.sin(this.time * 1.5 + c.bobSeed) * 0.75;
+        const orbitOffset =
+          c.kind === 'crab' || c.kind === 'beetle'
+            ? Math.PI * 0.35
+            : Math.sin(this.time * 1.5 + c.bobSeed) * 0.75;
         const desired = toPlayerAngle + orbitOffset;
         c.angle = lerpAngle(c.angle, desired, dt * 3.2);
         c.vx = Math.cos(c.angle) * c.baseSpeed;
@@ -1470,29 +1915,48 @@ export class PondGameEngine {
         c.x = clamp(c.x + c.vx * dt, pad, this.width - pad);
         c.y = clamp(c.y + c.vy * dt, pad + 20, this.height - pad);
 
-        if (c.phaseTimer <= 0 && dist(p.x, p.y, c.x, c.y) < Math.min(this.width, this.height) * 0.65) {
+        if (c.phaseTimer <= 0 && dist(p.x, p.y, c.x, c.y) < Math.min(this.width, this.height) * 0.7) {
           c.phase = 'windup';
-          c.phaseTimer = c.kind === 'crab' ? 0.72 : 0.66;
+          c.phaseTimer = c.kind === 'mosquito' ? 0.75 : c.kind === 'crab' || c.kind === 'beetle' ? 0.72 : 0.66;
           c.angle = toPlayerAngle;
           c.chargeDirX = Math.cos(toPlayerAngle);
           c.chargeDirY = Math.sin(toPlayerAngle);
-          if (c.kind === 'wasp') this.audio.playWaspTelegraph();
+          if (c.kind === 'wasp' || c.kind === 'mosquito') this.audio.playWaspTelegraph();
           else this.audio.playCrabTelegraph();
         }
       } else if (c.phase === 'windup') {
-        // Pull back subtly to accentuate windup telegraph
-        c.x = clamp(c.x - c.chargeDirX * 22 * dt, pad, this.width - pad);
-        c.y = clamp(c.y - c.chargeDirY * 22 * dt, pad + 20, this.height - pad);
+        c.x = clamp(c.x - c.chargeDirX * 20 * dt, pad, this.width - pad);
+        c.y = clamp(c.y - c.chargeDirY * 20 * dt, pad + 20, this.height - pad);
         if (c.phaseTimer <= 0) {
-          c.phase = 'charge';
-          c.phaseTimer = c.kind === 'crab' ? 0.62 : 0.56;
-          const lungeSpeed = (c.kind === 'crab' ? 430 : 410) * (1 + Math.min(0.35, (this.wave - 2) * 0.05));
-          c.vx = c.chargeDirX * lungeSpeed;
-          c.vy = c.chargeDirY * lungeSpeed;
-          c.scaleX = 1.28;
-          c.scaleY = 0.78;
-          if (c.kind === 'crab') {
-            this.spawnRipple(c.x, c.y, 44, 'rgba(254, 202, 202, 0.6)', 2.4);
+          if (c.kind === 'mosquito') {
+            // Fires toxic venom droplet toward the frog, then dashes back slightly
+            this.spawnProjectile(
+              'venom',
+              c.x + c.chargeDirX * 16,
+              c.y + c.chargeDirY * 16,
+              c.chargeDirX * 265,
+              c.chargeDirY * 265,
+              7.5
+            );
+            c.phase = 'recover';
+            c.phaseTimer = 0.9;
+            c.vx = -c.chargeDirX * 140;
+            c.vy = -c.chargeDirY * 140;
+            c.scaleX = 0.85;
+            c.scaleY = 1.2;
+          } else {
+            c.phase = 'charge';
+            c.phaseTimer = c.kind === 'crab' || c.kind === 'beetle' ? 0.64 : 0.56;
+            const lungeSpeed =
+              (c.kind === 'beetle' ? 450 : c.kind === 'crab' ? 430 : 410) *
+              (1 + Math.min(0.35, (this.wave - 2) * 0.05));
+            c.vx = c.chargeDirX * lungeSpeed;
+            c.vy = c.chargeDirY * lungeSpeed;
+            c.scaleX = 1.28;
+            c.scaleY = 0.78;
+            if (c.kind === 'crab' || c.kind === 'beetle') {
+              this.spawnRipple(c.x, c.y, 44, 'rgba(254, 202, 202, 0.6)', 2.4);
+            }
           }
         }
       } else if (c.phase === 'charge') {
@@ -1512,8 +1976,8 @@ export class PondGameEngine {
       } else if (c.phase === 'recover') {
         c.vx *= Math.pow(0.05, dt);
         c.vy *= Math.pow(0.05, dt);
-        c.x += c.vx * dt;
-        c.y += c.vy * dt;
+        c.x = clamp(c.x + c.vx * dt, pad, this.width - pad);
+        c.y = clamp(c.y + c.vy * dt, pad + 20, this.height - pad);
         if (c.phaseTimer <= 0) {
           c.phase = 'roam';
           c.phaseTimer = 1.9 + Math.random() * 1.2;
@@ -1529,20 +1993,17 @@ export class PondGameEngine {
         }
       }
 
-      // Player-hazard interaction
       const hitDist = p.radius + c.radius - 4;
       if (dist(p.x, p.y, c.x, c.y) <= hitDist) {
         if (p.dashTimer > 0 && c.phase !== 'stunned') {
-          // Dashing straight into/through a hazard stylishly stuns it!
           const pushAngle = Math.atan2(c.y - p.y, c.x - p.x);
           c.vx = Math.cos(pushAngle) * 260;
           c.vy = Math.sin(pushAngle) * 260;
           this.waspsStunned += 1;
-          this.stunHazard(c, 'CHOÁNG!');
+          this.stunHazard(c, c.kind === 'beetle' ? 'LẬT NGỬA!' : 'CHOÁNG!');
           this.hitstopTimer = 0.04;
           this.addShake(0.28);
         } else if (this.feverActive) {
-          // Golden frog knocks hazards away into instant stun
           const pushAngle = Math.atan2(c.y - p.y, c.x - p.x);
           c.vx = Math.cos(pushAngle) * 320;
           c.vy = Math.sin(pushAngle) * 320;
@@ -1559,9 +2020,264 @@ export class PondGameEngine {
     }
   }
 
+  private updateBoss(dt: number): void {
+    const b = this.boss;
+    if (!b) return;
+    const p = this.player;
+    const pad = this.arenaPadding + 28;
+
+    b.spawnAlpha = Math.min(1, b.spawnAlpha + dt * 2.5);
+    b.wingPhase += dt * (b.phase === 'windup_charge' || b.phase === 'charge' ? 54 : 34);
+    b.hitFlash = Math.max(0, b.hitFlash - dt * 6);
+    b.tongueHitCooldown = Math.max(0, b.tongueHitCooldown - dt);
+    b.scaleX += (1 - b.scaleX) * Math.min(1, dt * 10);
+    b.scaleY += (1 - b.scaleY) * Math.min(1, dt * 10);
+    b.phaseTimer -= dt;
+
+    // Periodic minion summon during boss battle so player keeps combo/fever flowing
+    b.summonTimer -= dt;
+    if (b.summonTimer <= 0 && b.phase !== 'enter') {
+      b.summonTimer = 5.4;
+      if (this.critters.length < 7) {
+        if (b.kind === 'queen_wasp' && Math.random() < 0.45) {
+          this.spawnCritter('wasp', false);
+        } else {
+          this.spawnCritter(Math.random() < 0.5 ? 'firefly' : 'ladybug', false);
+        }
+      }
+    }
+
+    const toPlayerAngle = Math.atan2(p.y - b.y, p.x - b.x);
+
+    if (b.phase === 'enter') {
+      const targetY = this.height * 0.28;
+      b.y += (targetY - b.y) * Math.min(1, dt * 3.8);
+      b.angle = lerpAngle(b.angle, toPlayerAngle, dt * 4);
+      if (b.phaseTimer <= 0) {
+        b.phase = 'roam';
+        b.phaseTimer = 1.6;
+        this.spawnRipple(b.x, b.y, 110, '#FCA5A5', 3.5);
+      }
+    } else if (b.phase === 'roam') {
+      const orbitAngle = toPlayerAngle + Math.PI * 0.25;
+      b.angle = lerpAngle(b.angle, toPlayerAngle, dt * 4.2);
+      const roamSpeed = b.kind === 'king_crab' ? 88 : 112;
+      b.vx = Math.cos(orbitAngle) * roamSpeed;
+      b.vy = Math.sin(orbitAngle) * roamSpeed;
+      b.x = clamp(b.x + b.vx * dt, pad, this.width - pad);
+      b.y = clamp(b.y + b.vy * dt, pad + 24, this.height - pad);
+
+      if (b.phaseTimer <= 0) {
+        b.attackIndex = (b.attackIndex + 1) % 2;
+        if (b.attackIndex === 0) {
+          b.phase = 'windup_charge';
+          b.phaseTimer = 0.78;
+          b.chargesRemaining = b.kind === 'queen_wasp' ? 2 : 1;
+          b.angle = toPlayerAngle;
+          b.chargeDirX = Math.cos(toPlayerAngle);
+          b.chargeDirY = Math.sin(toPlayerAngle);
+          if (b.kind === 'king_crab') this.audio.playCrabTelegraph();
+          else this.audio.playWaspTelegraph();
+        } else {
+          b.phase = 'windup_barrage';
+          b.phaseTimer = 0.82;
+          b.angle = toPlayerAngle;
+          this.audio.playBossRoar();
+        }
+      }
+    } else if (b.phase === 'windup_charge') {
+      b.x = clamp(b.x - b.chargeDirX * 18 * dt, pad, this.width - pad);
+      b.y = clamp(b.y - b.chargeDirY * 18 * dt, pad + 24, this.height - pad);
+      if (b.phaseTimer <= 0) {
+        b.phase = 'charge';
+        b.phaseTimer = b.kind === 'king_crab' ? 0.72 : 0.6;
+        const spd = b.kind === 'king_crab' ? 470 : 510;
+        b.vx = b.chargeDirX * spd;
+        b.vy = b.chargeDirY * spd;
+        b.scaleX = 1.24;
+        b.scaleY = 0.8;
+        this.spawnRipple(b.x, b.y, 75, 'rgba(254, 202, 202, 0.7)', 3);
+      }
+    } else if (b.phase === 'charge') {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      const hitWall =
+        b.x <= pad || b.x >= this.width - pad || b.y <= pad + 20 || b.y >= this.height - pad;
+      if (hitWall) {
+        b.x = clamp(b.x, pad, this.width - pad);
+        b.y = clamp(b.y, pad + 20, this.height - pad);
+        this.stunBoss('CỤNG BỜ! x2 ĐAU');
+      } else if (b.phaseTimer <= 0) {
+        b.chargesRemaining -= 1;
+        if (b.chargesRemaining > 0) {
+          b.phase = 'windup_charge';
+          b.phaseTimer = 0.45;
+          b.angle = toPlayerAngle;
+          b.chargeDirX = Math.cos(toPlayerAngle);
+          b.chargeDirY = Math.sin(toPlayerAngle);
+          this.audio.playWaspTelegraph();
+        } else {
+          b.phase = 'recover';
+          b.phaseTimer = 0.95;
+        }
+      }
+    } else if (b.phase === 'windup_barrage') {
+      b.angle = lerpAngle(b.angle, toPlayerAngle, dt * 6);
+      if (b.phaseTimer <= 0) {
+        if (b.kind === 'king_crab') {
+          // Fan of 5 crimson bubbles aimed toward player
+          const count = 5;
+          for (let k = 0; k < count; k++) {
+            const a = toPlayerAngle + (k - 2) * 0.24;
+            this.spawnProjectile(
+              'bubble',
+              b.x + Math.cos(a) * b.radius,
+              b.y + Math.sin(a) * b.radius,
+              Math.cos(a) * 235,
+              Math.sin(a) * 235,
+              9
+            );
+          }
+        } else {
+          // Queen Wasp radial stinger volley
+          const count = 8;
+          for (let k = 0; k < count; k++) {
+            const a = toPlayerAngle + (k / count) * Math.PI * 2;
+            this.spawnProjectile(
+              'stinger',
+              b.x + Math.cos(a) * b.radius,
+              b.y + Math.sin(a) * b.radius,
+              Math.cos(a) * 255,
+              Math.sin(a) * 255,
+              7.5
+            );
+          }
+        }
+        b.scaleX = 0.85;
+        b.scaleY = 1.18;
+        b.phase = 'recover';
+        b.phaseTimer = 1.05;
+      }
+    } else if (b.phase === 'recover' || b.phase === 'stunned') {
+      b.vx *= Math.pow(0.05, dt);
+      b.vy *= Math.pow(0.05, dt);
+      b.x = clamp(b.x + b.vx * dt, pad, this.width - pad);
+      b.y = clamp(b.y + b.vy * dt, pad + 24, this.height - pad);
+      if (b.phaseTimer <= 0) {
+        b.phase = 'roam';
+        b.phaseTimer = 1.5;
+      }
+    }
+
+    // Player-Boss body collision
+    if (b.phase !== 'enter' && dist(p.x, p.y, b.x, b.y) <= p.radius + b.radius - 6) {
+      if (p.dashTimer > 0 && b.phase !== 'stunned') {
+        const push = Math.atan2(b.y - p.y, b.x - p.x);
+        b.vx = Math.cos(push) * 220;
+        b.vy = Math.sin(push) * 220;
+        this.waspsStunned += 1;
+        this.stunBoss('HÚC CHOÁNG BOSS!');
+        this.hitstopTimer = 0.05;
+      } else if (this.feverActive && b.phase !== 'stunned') {
+        this.stunBoss('ẾCH VÀNG CHOÁNG!');
+      } else if (b.phase !== 'stunned' && p.invulnTimer <= 0) {
+        this.damagePlayer(b.x, b.y);
+      }
+    }
+  }
+
+  private stunBoss(label: string): void {
+    const b = this.boss;
+    if (!b) return;
+    b.phase = 'stunned';
+    b.phaseTimer = 2.6;
+    b.hitFlash = 0.24;
+    b.scaleX = 0.82;
+    b.scaleY = 1.2;
+    this.audio.playStun();
+    this.addShake(0.42);
+    this.spawnBurst(b.x, b.y, '#FEF08A', 14, 'star', 210);
+    this.spawnCallout(b.x, b.y - b.radius - 24, label, '#FEF08A', '#713F12', 22);
+  }
+
+  private spawnProjectile(
+    kind: EnemyProjectile['kind'],
+    x: number,
+    y: number,
+    vx: number,
+    vy: number,
+    radius: number
+  ): void {
+    const slot = this.projectiles.find((pr) => !pr.active);
+    if (!slot) return;
+    slot.active = true;
+    slot.kind = kind;
+    slot.x = x;
+    slot.y = y;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.radius = radius;
+    slot.angle = Math.atan2(vy, vx);
+    slot.life = 4.2;
+    slot.maxLife = 4.2;
+    slot.color = kind === 'bubble' ? '#F87171' : kind === 'stinger' ? '#FACC15' : '#C084FC';
+    slot.stroke = kind === 'bubble' ? '#7F1D1D' : kind === 'stinger' ? '#111827' : '#4C1D95';
+  }
+
+  private updateProjectiles(dt: number): void {
+    const p = this.player;
+    for (const pr of this.projectiles) {
+      if (!pr.active) continue;
+      pr.life -= dt;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+
+      if (
+        pr.life <= 0 ||
+        pr.x < -20 ||
+        pr.x > this.width + 20 ||
+        pr.y < -20 ||
+        pr.y > this.height + 20
+      ) {
+        pr.active = false;
+        continue;
+      }
+
+      if (dist(p.x, p.y, pr.x, pr.y) <= p.radius + pr.radius - 4) {
+        pr.active = false;
+        if (this.feverActive || p.dashTimer > 0) {
+          this.spawnBurst(pr.x, pr.y, '#FEF08A', 6, 'star', 120);
+        } else if (p.invulnTimer <= 0) {
+          this.damagePlayer(pr.x, pr.y);
+        }
+      }
+    }
+  }
+
+  private spawnLightningArc(x1: number, y1: number, x2: number, y2: number): void {
+    const slot = this.lightningArcs.find((a) => !a.active);
+    if (!slot) return;
+    slot.active = true;
+    slot.x1 = x1;
+    slot.y1 = y1;
+    slot.x2 = x2;
+    slot.y2 = y2;
+    slot.life = 0.22;
+    slot.maxLife = 0.22;
+  }
+
+  private updateLightningArcs(dt: number): void {
+    for (const arc of this.lightningArcs) {
+      if (!arc.active) continue;
+      arc.life -= dt;
+      if (arc.life <= 0) arc.active = false;
+    }
+  }
+
   private stunHazard(c: Critter, text: string): void {
     c.phase = 'stunned';
-    c.phaseTimer = 3.2;
+    c.phaseTimer = 3.4;
     c.hitFlash = 0.22;
     c.scaleX = 0.78;
     c.scaleY = 1.24;
@@ -1573,6 +2289,31 @@ export class PondGameEngine {
   private damagePlayer(srcX: number, srcY: number): void {
     const p = this.player;
     if (p.invulnTimer > 0) return;
+
+    // Check Lá Sen Hộ Thể shield first!
+    if (p.shieldActive) {
+      p.shieldActive = false;
+      p.shieldMaxCooldown = this.getShieldCooldown();
+      p.shieldCooldown = p.shieldMaxCooldown;
+      p.invulnTimer = 1.25;
+      p.scaleX = 1.22;
+      p.scaleY = 0.82;
+      this.audio.playShieldBlock();
+      this.addShake(0.28);
+      this.spawnRipple(p.x, p.y, 90, '#34D399', 4);
+      this.spawnBurst(p.x, p.y, '#6EE7B7', 16, 'petal', 210);
+      this.spawnCallout(p.x, p.y - 38, 'LÁ SEN ĐỠ ĐÒN!', '#A7F3D0', '#064E3B', 19);
+
+      // Clear close projectiles on shield pop
+      for (const pr of this.projectiles) {
+        if (pr.active && dist(p.x, p.y, pr.x, pr.y) < 110) {
+          pr.active = false;
+        }
+      }
+      this.emitHud();
+      return;
+    }
+
     this.hp = Math.max(0, this.hp - 1);
     this.combo = 0;
     this.comboTimer = 0;
@@ -1607,7 +2348,8 @@ export class PondGameEngine {
         totalCatches: this.totalCatches,
         maxCombo: this.maxCombo,
         waspsStunned: this.waspsStunned,
-        quip: getGameOverQuip(this.score, this.wave),
+        bossesDefeated: this.bossesDefeated,
+        quip: getGameOverQuip(this.score, this.wave, this.bossesDefeated),
       };
     }
 
@@ -1775,7 +2517,19 @@ export class PondGameEngine {
       feverRemaining: this.feverRemaining,
       dashReadyRatio,
       dashCooldownRemaining: p.dashCooldown,
+      shieldReady: p.shieldActive,
+      shieldCooldownRemaining: Math.max(0, p.shieldCooldown),
+      hasShieldUpgrade: this.upgrades.LOTUS_SHIELD > 0,
       isMuted: this.audio.isMuted(),
+      boss: this.boss
+        ? {
+            name: this.boss.name,
+            subtitle: this.boss.subtitle,
+            hp: this.boss.hp,
+            maxHp: this.boss.maxHp,
+            stunned: this.boss.phase === 'stunned',
+          }
+        : null,
       roundSummary: this.roundSummary,
       gameOver: this.gameOver,
     });
@@ -1815,6 +2569,9 @@ export class PondGameEngine {
       lilyPads: this.lilyPads,
       koi: this.koi,
       critters: this.critters,
+      boss: this.boss,
+      projectiles: this.projectiles,
+      lightningArcs: this.lightningArcs,
       ripples: this.ripples,
       particles: this.particles,
       callouts: this.callouts,

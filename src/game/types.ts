@@ -11,14 +11,24 @@ export type UpgradeId =
   | 'SWIFT_SWIM'
   | 'WIDE_TIP'
   | 'LOTUS_DEW'
-  | 'FEVER_BOOST';
+  | 'FEVER_BOOST'
+  | 'TWIN_TONGUE'
+  | 'LIGHTNING_TIP'
+  | 'LOTUS_SHIELD'
+  | 'SHOCKWAVE_HOP'
+  | 'MAGNET_DEW'
+  | 'CRIT_CROWN';
+
+export type UpgradeRarity = 'COMMON' | 'RARE' | 'LEGENDARY';
 
 export interface UpgradeOption {
   id: UpgradeId;
   name: string;
+  rarity: UpgradeRarity;
   effect: string;
   detail: string;
   currentLevel: number;
+  maxLevel: number;
 }
 
 export interface PlayerUpgrades {
@@ -28,6 +38,12 @@ export interface PlayerUpgrades {
   WIDE_TIP: number;
   LOTUS_DEW: number;
   FEVER_BOOST: number;
+  TWIN_TONGUE: number;
+  LIGHTNING_TIP: number;
+  LOTUS_SHIELD: number;
+  SHOCKWAVE_HOP: number;
+  MAGNET_DEW: number;
+  CRIT_CROWN: number;
 }
 
 export interface RoundSummaryStats {
@@ -37,6 +53,7 @@ export interface RoundSummaryStats {
   score: number;
   waveCatches: number;
   maxCombo: number;
+  wasBossWave: boolean;
   choices: UpgradeOption[];
 }
 
@@ -49,7 +66,16 @@ export interface GameOverStats {
   totalCatches: number;
   maxCombo: number;
   waspsStunned: number;
+  bossesDefeated: number;
   quip: string;
+}
+
+export interface BossHudInfo {
+  name: string;
+  subtitle: string;
+  hp: number;
+  maxHp: number;
+  stunned: boolean;
 }
 
 export interface HudSnapshot {
@@ -69,7 +95,11 @@ export interface HudSnapshot {
   feverRemaining: number;
   dashReadyRatio: number;
   dashCooldownRemaining: number;
+  shieldReady: boolean;
+  shieldCooldownRemaining: number;
+  hasShieldUpgrade: boolean;
   isMuted: boolean;
+  boss: BossHudInfo | null;
   roundSummary: RoundSummaryStats | null;
   gameOver: GameOverStats | null;
 }
@@ -78,11 +108,26 @@ export type CritterKind =
   | 'fly'
   | 'firefly'
   | 'dragonfly'
+  | 'ladybug'
+  | 'butterfly'
   | 'wasp'
   | 'crab'
+  | 'mosquito'
+  | 'beetle'
   | 'dew';
 
+export type BossKind = 'king_crab' | 'queen_wasp';
+
 export type HazardPhase = 'roam' | 'windup' | 'charge' | 'recover' | 'stunned';
+
+export type BossPhase =
+  | 'enter'
+  | 'roam'
+  | 'windup_charge'
+  | 'charge'
+  | 'windup_barrage'
+  | 'recover'
+  | 'stunned';
 
 export interface Critter {
   id: number;
@@ -100,6 +145,7 @@ export interface Critter {
   points: number;
   captured: boolean;
   captureOffset: number;
+  captureRayIndex: number;
   phase: HazardPhase;
   phaseTimer: number;
   chargeDirX: number;
@@ -108,6 +154,66 @@ export interface Critter {
   scaleX: number;
   scaleY: number;
   spawnAlpha: number;
+}
+
+export interface BossEntity {
+  kind: BossKind;
+  name: string;
+  subtitle: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  phase: BossPhase;
+  phaseTimer: number;
+  attackIndex: number;
+  chargeDirX: number;
+  chargeDirY: number;
+  chargesRemaining: number;
+  summonTimer: number;
+  wingPhase: number;
+  hitFlash: number;
+  scaleX: number;
+  scaleY: number;
+  spawnAlpha: number;
+  tongueHitCooldown: number;
+}
+
+export interface EnemyProjectile {
+  active: boolean;
+  kind: 'venom' | 'bubble' | 'stinger';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  stroke: string;
+}
+
+export interface LightningArc {
+  active: boolean;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface TongueRay {
+  angleOffset: number;
+  angle: number;
+  length: number;
+  tipX: number;
+  tipY: number;
 }
 
 export interface TongueState {
@@ -119,8 +225,10 @@ export interface TongueState {
   tipX: number;
   tipY: number;
   tipRadius: number;
+  rays: TongueRay[];
   caughtIds: number[];
   cooldown: number;
+  bossHitThisSnap: boolean;
 }
 
 export interface FrogPlayer {
@@ -146,6 +254,9 @@ export interface FrogPlayer {
   dashDirY: number;
   hatTilt: number;
   hatBob: number;
+  shieldActive: boolean;
+  shieldCooldown: number;
+  shieldMaxCooldown: number;
 }
 
 export interface LilyPad {
@@ -239,6 +350,9 @@ export interface RenderWorldState {
   lilyPads: LilyPad[];
   koi: KoiShadow[];
   critters: Critter[];
+  boss: BossEntity | null;
+  projectiles: EnemyProjectile[];
+  lightningArcs: LightningArc[];
   ripples: Ripple[];
   particles: Particle[];
   callouts: FloatingCallout[];
