@@ -1,0 +1,6 @@
+{
+  "name": "Ếch Cốm: Ao Sen Đại Náo",
+  "description": "Trò chơi hành động 2D vui nhộn: điều khiển chú ếch đội nón lá bung lưỡi săn mồi, né ong vò vẽ và cua đỏ, nâng cấp kỹ năng qua từng màn chơi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
